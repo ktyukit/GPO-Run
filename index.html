@@ -1178,11 +1178,14 @@
                 🏃 GPO 跑手花名（必填）
             </div>
             <h3 class="text-base sm:text-lg font-black text-white">請先輸入你嘅跑手花名</h3>
-            <p class="text-xs text-slate-300 leading-snug">必須設定跑手花名先可以開始跑步，完賽成績亦會以此花名同步到 GPO Run Club 龍虎榜。</p>
+            <p class="text-xs text-slate-300 leading-snug">必須設定跑手花名先可以開始跑步，完賽成績亦會以此花名同步到 GPO Run Club 龍虎榜。<span class="block mt-1 text-amber-300 font-black">⚠️ 注意：花名一旦設定／儲存後便會鎖定，日後不能再修改。</span></p>
             <input id="input-nickname" type="text" maxlength="16" placeholder="例如：Mike隊長 / 血壓哥" class="w-full px-3.5 py-2.5 rounded-2xl bg-slate-900/95 border border-cyan-400/60 text-white text-sm font-black text-center focus:outline-none focus:border-amber-300" />
             <div id="nickname-error-msg" class="hidden text-[11px] font-black text-rose-400">請輸入有效嘅跑手花名（最少 1 個字）</div>
             <button id="btn-save-nickname" type="button" class="w-full py-2.5 mt-1 rounded-2xl bg-gradient-to-r from-cyan-400 to-sky-500 text-slate-950 font-black text-xs sm:text-sm shadow-lg active:scale-95 transition">
                 儲存花名並繼續
+            </button>
+            <button id="btn-keep-same-nickname" type="button" class="hidden w-full py-2 rounded-2xl bg-slate-800 hover:bg-slate-700 text-amber-200 border border-amber-400/50 font-black text-xs active:scale-95 transition">
+                保留現有花名並繼續
             </button>
         </div>
     </div>
@@ -12362,11 +12365,28 @@
             }
         }
 
+        const STORAGE_NICKNAME_LOCKED_KEY = 'gpo_runner_nickname_locked_v1';
+
+        function isNicknameLocked() {
+            try {
+                if (localStorage.getItem(STORAGE_NICKNAME_LOCKED_KEY) === '1') return true;
+                return Boolean(getSavedNickname());
+            } catch (_) {
+                return Boolean(getSavedNickname());
+            }
+        }
+
         function setSavedNickname(nick) {
+            const existing = getSavedNickname();
+            if (existing && isNicknameLocked()) {
+                refreshNicknameUI();
+                return existing;
+            }
             const clean = String(nick || '').trim().slice(0, 16);
             try {
                 if (clean) {
                     localStorage.setItem(STORAGE_NICKNAME_KEY, clean);
+                    localStorage.setItem(STORAGE_NICKNAME_LOCKED_KEY, '1');
                 } else {
                     localStorage.removeItem(STORAGE_NICKNAME_KEY);
                 }
@@ -12377,9 +12397,21 @@
 
         function refreshNicknameUI() {
             const nick = getSavedNickname();
+            const locked = Boolean(nick) && isNicknameLocked();
             const elNick = document.getElementById('start-nickname-label');
             if (elNick) {
                 elNick.textContent = nick || '設定花名';
+            }
+            const btnOpenNick = document.getElementById('btn-open-nickname');
+            if (btnOpenNick) {
+                btnOpenNick.disabled = locked;
+                btnOpenNick.title = locked ? `花名已鎖定為「${nick}」，不可再更改` : '設定跑手花名';
+                btnOpenNick.classList.toggle('opacity-70', locked);
+                btnOpenNick.classList.toggle('cursor-not-allowed', locked);
+            }
+            const btnEditNickLb = document.getElementById('btn-edit-nickname-lb');
+            if (btnEditNickLb) {
+                btnEditNickLb.classList.toggle('hidden', locked);
             }
         }
 
@@ -12448,6 +12480,28 @@
             }
         }
 
+        let cachedLeaderboardNames = [];
+
+        async function loadLeaderboardRows() {
+            const res = await fetch(`${LEADERBOARD_API_URL}?t=${Date.now()}`);
+            const rows = await res.json();
+            if (Array.isArray(rows)) {
+                cachedLeaderboardNames = rows
+                    .map(r => String((r && r.name) || '').trim())
+                    .filter(Boolean);
+                return rows;
+            }
+            return [];
+        }
+
+        function isNicknameTaken(candidateName, currentNick = '') {
+            const target = String(candidateName || '').trim().toLowerCase();
+            if (!target) return false;
+            const currentLower = String(currentNick || '').trim().toLowerCase();
+            if (currentLower && target === currentLower) return false;
+            return cachedLeaderboardNames.some(n => String(n).trim().toLowerCase() === target);
+        }
+
         async function fetchAndRenderLeaderboard() {
             const listEl = document.getElementById('leaderboard-list');
             const statusEl = document.getElementById('leaderboard-status-text');
@@ -12458,8 +12512,7 @@
             }
             listEl.innerHTML = '<div class="text-center text-xs text-slate-300 py-6">正在載入 GPO 龍虎榜...</div>';
             try {
-                const res = await fetch(`${LEADERBOARD_API_URL}?t=${Date.now()}`);
-                const rows = await res.json();
+                const rows = await loadLeaderboardRows();
                 if (!Array.isArray(rows) || rows.length === 0) {
                     listEl.innerHTML = '<div class="text-center text-xs text-slate-300 py-6">暫時未有龍虎榜紀錄，跑完一鋪即刻上榜！</div>';
                     if (statusEl) statusEl.textContent = nick ? `目前花名：${nick}` : '尚未設定花名';
@@ -12507,12 +12560,19 @@
         }
 
         function openNicknameModal(forceRequired = false) {
+            const existing = getSavedNickname();
+            if (!forceRequired && existing && isNicknameLocked()) {
+                refreshNicknameUI();
+                showFloatingScore(`花名「${existing}」已鎖定，不可再改名`, 'text-amber-300');
+                return;
+            }
             const modal = document.getElementById('screen-nickname');
             const input = document.getElementById('input-nickname');
             const errEl = document.getElementById('nickname-error-msg');
             if (errEl) errEl.classList.add('hidden');
             if (input) {
-                input.value = getSavedNickname();
+                input.value = existing;
+                input.readOnly = Boolean(existing && isNicknameLocked());
                 input.classList.remove('border-rose-500');
                 input.classList.add('border-cyan-400/60');
             }
@@ -16927,14 +16987,43 @@
             if (btnOpenNick) btnOpenNick.addEventListener('click', openNicknameModal);
             const btnEditNickLb = document.getElementById('btn-edit-nickname-lb');
             if (btnEditNickLb) btnEditNickLb.addEventListener('click', openNicknameModal);
+            let allowSameExistingNick = false;
+            const btnKeepSameNick = document.getElementById('btn-keep-same-nickname');
+            const finishNicknameStep = () => {
+                const errEl = document.getElementById('nickname-error-msg');
+                const inp = document.getElementById('input-nickname');
+                if (errEl) errEl.classList.add('hidden');
+                if (btnKeepSameNick) btnKeepSameNick.classList.add('hidden');
+                allowSameExistingNick = false;
+                if (inp) {
+                    inp.classList.remove('border-rose-500');
+                    inp.classList.add('border-cyan-400/60');
+                }
+                if (!closeNicknameModal()) return;
+                const shouldStart = pendingStartAfterNickname;
+                pendingStartAfterNickname = false;
+                const lbModal = document.getElementById('screen-leaderboard');
+                if (lbModal && !lbModal.classList.contains('hidden')) {
+                    fetchAndRenderLeaderboard();
+                }
+                if (shouldStart && state.status === 'START') {
+                    startGame();
+                }
+            };
+
             const btnSaveNick = document.getElementById('btn-save-nickname');
             if (btnSaveNick) {
-                btnSaveNick.addEventListener('click', () => {
+                btnSaveNick.addEventListener('click', async () => {
                     const inp = document.getElementById('input-nickname');
                     const errEl = document.getElementById('nickname-error-msg');
-                    const cleanVal = setSavedNickname(inp ? inp.value : '');
-                    if (!cleanVal) {
-                        if (errEl) errEl.classList.remove('hidden');
+                    const prevNick = getSavedNickname();
+                    const rawVal = inp ? String(inp.value || '').trim().slice(0, 16) : '';
+                    if (!rawVal) {
+                        if (btnKeepSameNick) btnKeepSameNick.classList.add('hidden');
+                        if (errEl) {
+                            errEl.textContent = '請輸入有效嘅跑手花名（最少 1 個字）';
+                            errEl.classList.remove('hidden');
+                        }
                         if (inp) {
                             inp.classList.remove('border-cyan-400/60');
                             inp.classList.add('border-rose-500');
@@ -16942,21 +17031,50 @@
                         }
                         return;
                     }
-                    if (errEl) errEl.classList.add('hidden');
-                    if (inp) {
-                        inp.classList.remove('border-rose-500');
-                        inp.classList.add('border-cyan-400/60');
+
+                    btnSaveNick.disabled = true;
+                    const prevBtnText = btnSaveNick.textContent;
+                    btnSaveNick.textContent = '檢查花名中...';
+                    try {
+                        await loadLeaderboardRows();
+                    } catch (_) {}
+                    btnSaveNick.disabled = false;
+                    btnSaveNick.textContent = prevBtnText;
+
+                    const isChangingToOther = rawVal.toLowerCase() !== String(prevNick || '').trim().toLowerCase();
+                    if (isChangingToOther && !allowSameExistingNick && isNicknameTaken(rawVal, prevNick)) {
+                        if (errEl) {
+                            errEl.textContent = `「${rawVal}」已經喺龍虎榜存在，請改過另一個花名`;
+                            errEl.classList.remove('hidden');
+                        }
+                        if (prevNick && btnKeepSameNick) {
+                            btnKeepSameNick.textContent = `保留現有花名「${prevNick}」並繼續`;
+                            btnKeepSameNick.classList.remove('hidden');
+                        }
+                        if (inp) {
+                            inp.classList.remove('border-cyan-400/60');
+                            inp.classList.add('border-rose-500');
+                            inp.focus();
+                            inp.select();
+                        }
+                        return;
                     }
-                    if (!closeNicknameModal()) return;
-                    const shouldStart = pendingStartAfterNickname;
-                    pendingStartAfterNickname = false;
-                    const lbModal = document.getElementById('screen-leaderboard');
-                    if (lbModal && !lbModal.classList.contains('hidden')) {
-                        fetchAndRenderLeaderboard();
+
+                    setSavedNickname(rawVal);
+                    finishNicknameStep();
+                });
+            }
+
+            if (btnKeepSameNick) {
+                btnKeepSameNick.addEventListener('click', () => {
+                    const prevNick = getSavedNickname();
+                    const inp = document.getElementById('input-nickname');
+                    if (prevNick && inp) {
+                        inp.value = prevNick;
+                        setSavedNickname(prevNick);
                     }
-                    if (shouldStart && state.status === 'START') {
-                        startGame();
-                    }
+                    allowSameExistingNick = true;
+                    finishNicknameStep();
                 });
             }
             const nickInputEl = document.getElementById('input-nickname');
